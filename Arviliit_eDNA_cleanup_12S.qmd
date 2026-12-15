@@ -1,0 +1,327 @@
+---
+title: "CAN_2022_Arviliit_Riaz_edna_cleaning"
+execute: 
+  echo: false
+number-sections: true
+author: "Molly Timmers"
+format:
+     html:
+       toc: true
+       self-contained: true
+       toc-location: left
+editor_options: 
+  chunk_output_type: console
+---
+
+# Libraries
+
+```{r}
+rm(list = ls())
+library(tidyverse)
+library(stringi)
+library(stringr)
+library(EcolUtils)
+library(data.table)
+library(plyr)
+library(dplyr)
+library(readxl)
+
+
+```
+
+# Metadata
+
+```{r}
+
+meta_edna<-read.csv("CAN_2022_Arviliit_edna_metadata.csv")  
+ 
+
+
+```
+
+
+
+# Raw Data
+
+```{r}
+
+df_Riaz<-read.csv("CAN_2022_Arviliit_edna_Riaz_rainbowbridge_output.csv")
+
+### Turning all NA and "dropped" from taxonomic classiciation into blanks across dataframe
+df_Riaz[df_Riaz=="dropped"]<-""
+df_Riaz[is.na(df_Riaz)]<-""
+
+# Removing all non metazoans minus rhodophyta and Phaeophyceae, mammal contaminants like "Hominidae", "Bovidae" , etc.
+df_Riaz2<- df_Riaz %>% filter(! family %in% c("Bovidae","Canidae","Suidae","Felidae","Elephantidae","Phasianidae"))  %>%
+filter(! order %in% c("Primates","Lagomorpha","Squamata")) %>% 
+filter (! class %in% c("Insecta","Arachnida")) %>% 
+  filter ( class == "Phaeophyceae"| phylum == "Rhodophyta" |kingdom == "Metazoa" ) %>%
+### Also, any sequence only identified to Actinopygeri is out. This shouldn't be the case with vertebrates.
+  filter(order != "" | family != "") |> 
+  #removing bait from BRUVS
+  filter(species != "Scomber scombrus")
+
+
+# No need for domain
+df_Riaz2$domain<-NULL
+
+
+```
+
+#### Cleaning, Checking, and Removing Negatives
+
+```{r}
+
+df_meta<-df_Riaz2[,1:15]
+neg_Riaz<-df_Riaz2[,16:ncol(df_Riaz2)] 
+rownames(neg_Riaz)<-df_Riaz2$OTU
+#Summing up all controls to subtract against data
+Sum_Riaz <- as.data.frame(neg_Riaz %>%  select(contains(c("FN","EN","pos","neg", "en","fn", "positive","negative", "POS","NEG","Pos","Neg"))) %>%  rowSums())
+colnames(Sum_Riaz)<-"discard"
+
+# substrating the summed negatives and positives from the dataset
+neg_Riaz <- neg_Riaz-Sum_Riaz$discard 
+# Removing any negative values and singletons
+neg_Riaz[neg_Riaz<2] <- 0
+
+# Removing all controls                         
+neg_Riaz<-neg_Riaz %>% select(-contains(c("EN","FN","pos","neg","Sum","postive","negative", "POS","NEG", "Pos","Neg")))
+# adding back OTU column
+neg_Riaz$OTU<-rownames(neg_Riaz)
+# bringing column to front
+neg_Riaz <- neg_Riaz %>% select("OTU", everything()) 
+# Summing rows to remove all 0 values
+neg_Riaz$sum<-rowSums(neg_Riaz[,2:ncol(neg_Riaz)])
+# removing rows with 0 values
+neg_Riaz<-subset(neg_Riaz, sum > 0)
+neg_Riaz$sum<-NULL
+
+
+```
+
+### Abundance Filtration
+
+```{r}
+
+abun_Riaz<-as.data.frame(neg_Riaz[,2:ncol(neg_Riaz)])
+rownames(abun_Riaz)<-neg_Riaz$OTU
+total<-colSums(abun_Riaz)
+
+# Because these sequences were also placed on the sequencer with samples from other regions beyond the Hudson Bay, we chose to conduct abundance filtration to reduce any sequencing errors from possible sequencer lane jumping. Furthermore, the resequenced samples had some tropical fish in there suggesting that there was some lane hopping as resequenced samples were placed on the same run as samples from the tropics. Thus we choose a high filtration number that removed the tropical genera Acanthurus and Arothron.
+rel_Riaz <- as.data.frame(abun_Riaz)
+for (i in 1:ncol(abun_Riaz))  rel_Riaz[,i] <- abun_Riaz[,i]/total[i] 
+rel_Riaz2<-as.data.frame(lapply(rel_Riaz, function(x){replace(x,x <= 0.01,0)}))
+rel_Riaz2$OTU<-neg_Riaz$OTU
+rel_Riaz2 <- rel_Riaz2 %>% select("OTU", everything()) 
+rel_Riaz2[is.na(rel_Riaz2)]<- 0
+rel_Riaz2$Reads<-rowSums(rel_Riaz2[,2:ncol(rel_Riaz2)])
+rel_Riaz3<-subset(rel_Riaz2, Reads != 0)
+rel_Riaz3$Reads<-NULL
+
+#Back Calculating to whole numbers
+whole_Riaz<-rel_Riaz3[,2:ncol(rel_Riaz3)]
+whole_Riaz2<-whole_Riaz
+for (i in 1:ncol(whole_Riaz))  whole_Riaz2[,i] <- whole_Riaz[,i]*total[i] 
+whole_Riaz2$OTU<-rel_Riaz3$OTU
+whole_Riaz2 <- whole_Riaz2 %>% select("OTU", everything()) 
+
+
+```
+
+
+#### Collapsing Taxonomic Data
+
+
+```{r}
+# If choose not to do abundance filtration, then switch whole_df with neg_df
+
+taxcol_Riaz<-right_join(df_meta,whole_Riaz2,  by = "OTU")
+
+### What are the pid's across taxa
+aggregate(OTU ~ pid, data = taxcol_Riaz, FUN = length)
+
+
+# Collapsing  taxonomy to species and summarizing the columns - note OTU is REMOVED
+collapse_Riaz<- taxcol_Riaz %>% 
+  group_by(kingdom,phylum,class,order,family,genus,species)  %>%
+            summarise_if(is.numeric, sum) 
+
+collapse_Riaz<-collapse_Riaz[
+  with(collapse_Riaz, order(kingdom,phylum,class,order,family,genus,species)),
+]  
+
+# Removing columns that were numeric metadata
+collapse_Riaz$seq_length<-NULL
+collapse_Riaz$unique_hits<- NULL
+collapse_Riaz$taxid<- NULL
+collapse_Riaz$hits<- NULL
+
+# Collapsing by OTU name based on taxonomy which adds all OTUs collapse together into the OTU column for reference
+names_Riaz<-as.data.frame(aggregate(OTU~kingdom+phylum+class+order+family+genus+species, taxcol_Riaz, toString))
+
+names_Riaz<-names_Riaz[
+  with(names_Riaz, order(kingdom,phylum,class,order,family,genus,species)),
+] 
+
+# Adding the OTU collapsed name 
+collapse_Riaz$zotu_All<-names_Riaz$OTU  
+# Checking if there are any mislinks
+check<-anti_join( collapse_Riaz,names_Riaz, by = c("phylum","class","order","family","genus","species"))
+
+# Getting a column of just one OTU name rather than all of them for easier data manipulation for later
+collapse_Riaz$OTU<-gsub("^(.*?),.*", "\\1", collapse_Riaz$zotu_All)
+
+# Bringing columns to from
+collapse_Riaz <- collapse_Riaz %>% 
+  select(c("zotu_All","OTU"), everything()) 
+
+## Given that Liparis liparis is not from Hudson Bay but other Liparis species are, this is most likely a congener and thus, removing the species level identification. Also Mergus squamatus is from asia so most likely a congener and identification has been changed to genus level.
+
+collapse_Riaz<-collapse_Riaz |> 
+  mutate(species = case_when(
+        species == "Liparis liparis" ~ "",
+        species == "Mergus squamatus" ~ "",
+        TRUE ~ species))
+
+```
+
+
+#### Adding Common Names - Target Taxa
+
+```{r}
+
+cleaned_data_Riaz <- collapse_Riaz %>%
+   mutate(common_name = case_when(
+        family == "Monodontidae" ~ "Beluga",
+        family == "Odobenidae" ~ "Walrus",
+        family == "Phocidae" ~ "Seal",
+        family == "Cervidae" ~ "Reindeer",
+        class == "Aves" ~ "Birds",
+        class == "Actinopteri" ~ "Fish",
+        phylum == "Chaetognatha" ~ 'Arrow Worm',
+        phylum == "Porifera" ~ 'Sponges'))
+
+unk<-subset(cleaned_data_Riaz, is.na(common_name))
+
+cleaned_data_Riaz <- cleaned_data_Riaz %>% select("common_name", everything()) 
+```
+
+
+## Creating site level dataframe by merging replicates and rarfying sequences by site
+
+```{r}
+
+## Getting just the data without the metadata
+site_merge_Riaz<-cleaned_data_Riaz[,13:ncol(cleaned_data_Riaz)]
+site_merge_Riaz$OTU<-cleaned_data_Riaz$OTU
+
+# Pivoting the data so that the sample name can be used to create the site name
+site_merge_Riaz2<- site_merge_Riaz %>% 
+  pivot_longer(cols = -OTU, names_to = "Sample", values_to = "Sequence") %>% 
+ #need to remove the station/replicate names
+mutate(ps_site_id = str_remove(Sample, pattern = "_10m.*")) %>% 
+ mutate(ps_site_id = str_remove(ps_site_id, pattern = "_00m.*")) %>% 
+  # adding metadata so can select only arviliit
+  left_join(meta_edna, by = "ps_site_id") %>% 
+ # Converting data  back wide to merge back the taxon data
+pivot_wider(id_cols = c(OTU),names_from = ps_site_id, values_from = Sequence, values_fn = sum) %>% 
+  # pivot_wider(id_cols = c(OTU),names_from = ps_site_id, values_from = Sequence, values_fn = sum) %>% 
+  # removing rows of all zeros
+  filter(if_any(!matches("OTU"), ~ . != 0))
+  
+# What are the summed sequences per site?
+sort(colSums(site_merge_Riaz2[,2:ncol(site_merge_Riaz2)]), decreasing = T)
+range(sort(colSums(site_merge_Riaz2[,2:ncol(site_merge_Riaz2)]), decreasing = T))
+
+# Warefying
+ subsample_site_Riaz<-as.data.frame(t(site_merge_Riaz2[,2:ncol(site_merge_Riaz2)]))
+ colnames(subsample_site_Riaz)<-site_merge_Riaz2$OTU
+
+ subsample_site_Riaz2<-rrarefy.perm(subsample_site_Riaz,min(rowSums(subsample_site_Riaz)), n= 100, round.out = T)
+ subsample_site_Riaz2<-as.data.table(subsample_site_Riaz2)
+ subsample_site_Riaz3<-subsample_site_Riaz2[,colSums(subsample_site_Riaz2 != 0) > 0, with = F]
+ rowSums(subsample_site_Riaz3)
+ rownames(subsample_site_Riaz3)<-rownames(subsample_site_Riaz)
+ 
+# Adding some metadata to the file
+ site_rarefy_Riaz<-as.data.frame(t(subsample_site_Riaz3))
+ colnames(site_rarefy_Riaz)<-rownames(subsample_site_Riaz3)
+ site_rarefy_Riaz$OTU<-rownames(site_rarefy_Riaz)
+ 
+ # Merging back metadata
+merged_site_Riaz<-right_join(cleaned_data_Riaz[,1:11], site_rarefy_Riaz, by = "OTU")
+
+write.csv(merged_site_Riaz, "CAN_2022_Arviliit_edna_Riaz_site_data_cleaned.csv", row.names = F)
+
+```
+
+
+## Creating total surface/depth collection dataframe, merging replicates
+
+```{r}
+
+## Getting just the data without the metadata
+collection_merge_Riaz<-cleaned_data_Riaz[,13:ncol(cleaned_data_Riaz)]
+collection_merge_Riaz$OTU<-cleaned_data_Riaz$OTU
+
+collection_merge_Riaz2<- collection_merge_Riaz %>% 
+  pivot_longer(cols = -OTU, names_to = "Sample", values_to = "Sequence") %>% 
+  # to pool to surface/depth
+    mutate(ps_site_type_id = Sample) %>% 
+    mutate(ps_site_type_id = str_replace(ps_site_type_id,"00m.*","surface")) %>% 
+    mutate(ps_site_type_id = str_replace(ps_site_type_id,"05m.*","depth")) %>% 
+    mutate(ps_site_type_id = str_replace(ps_site_type_id,"10m.*","depth")) %>%
+    mutate(ps_site_type_id = str_remove(ps_site_type_id,".*_")) %>%
+ # Converting data  back wide to merge back the taxon data
+pivot_wider(id_cols = c(OTU),names_from = ps_site_type_id, values_from = Sequence, values_fn = sum) 
+  
+sort(colSums(collection_merge_Riaz2[,2:ncol(collection_merge_Riaz2)]), decreasing = T)
+
+
+### Rarefying Data 
+
+subsample_type_Riaz<-as.data.frame(t(collection_merge_Riaz2[,2:ncol(collection_merge_Riaz2)]))
+colnames(subsample_type_Riaz)<-collection_merge_Riaz2$OTU
+
+subsample_type_Riaz2<-rrarefy.perm(subsample_type_Riaz,min(rowSums(subsample_type_Riaz)), n= 100, round.out = T)
+ subsample_type_Riaz2<-as.data.table(subsample_type_Riaz2)
+ subsample_type_Riaz3<-subsample_type_Riaz2[,colSums(subsample_type_Riaz2 != 0) > 0, with = F]
+ rowSums(subsample_type_Riaz3)
+ rownames(subsample_type_Riaz3)<-rownames(subsample_type_Riaz)
+ 
+# # Adding some metadata to the file
+ type_rarefy_Riaz<-as.data.frame(t(subsample_type_Riaz3))
+ colnames(type_rarefy_Riaz)<-rownames(subsample_type_Riaz3)
+ type_rarefy_Riaz$OTU<-rownames(type_rarefy_Riaz)
+ 
+ # Merging back metadata
+merged_type_Riaz<-right_join(cleaned_data_Riaz[,1:11], type_rarefy_Riaz, by = "OTU")
+
+write.csv(merged_type_Riaz, "CAN_2022_Arviliit_edna_Riaz_collection_type_cleaned.csv", row.names = F)
+
+```
+
+
+## Making appendix
+
+```{r}
+
+edna_appendix<-merged_site_Riaz %>% 
+    pivot_longer(cols = starts_with("CAN_"),
+                  names_to = "ps_site_id",values_to = "sequence") %>% left_join(meta_edna, by = "ps_site_id", relationship = "many-to-many") %>% 
+  filter(sequence > 0) %>% 
+ filter(species != "") %>% 
+  group_by(common_name, phylum, class, order,family, species, subregion) %>% 
+  dplyr::summarise(sequence = sum(sequence)) %>% 
+  select(-sequence) %>% 
+  mutate(marker = "12S_Riaz") |> 
+  mutate(rep = 1) %>% 
+  pivot_wider(names_from = subregion, values_from = rep) %>% 
+mutate(across(everything(), ~ replace(.x, is.na(.x), " "))) 
+
+
+write.csv(edna_appendix, "CAN_2022_Riaz_appendix_species.csv", row.names = F)
+
+
+```
+

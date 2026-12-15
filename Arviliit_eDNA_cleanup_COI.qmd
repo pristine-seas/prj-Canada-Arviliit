@@ -1,0 +1,357 @@
+---
+title: "CAN_2022_Arviliit_COI_edna_cleaning"
+execute: 
+  echo: false
+number-sections: true
+author: "Molly Timmers"
+format:
+     html:
+       toc: true
+       self-contained: true
+       toc-location: left
+editor_options: 
+  chunk_output_type: console
+---
+
+# Libraries
+
+```{r}
+rm(list = ls())
+#options(repos="https://cran.rstudio.com" )
+library(tidyverse)
+library(stringi)
+library(stringr)
+library(EcolUtils)
+library(data.table)
+library(plyr)
+library(dplyr)
+library(readxl)
+
+
+
+```
+
+# Metadata
+
+```{r}
+
+meta_edna<-read_excel("~/GitHub/prj-Canada-Arqvilliit/DataDryad/CAN_2022_Arviliit_edna_fieldsheet.xlsx", sheet = 1)  
+ 
+
+
+```
+
+
+
+# Raw Data
+
+```{r}
+df_COI<-read.csv("~/GitHub/prj-Canada-Arqvilliit/DataDryad/CAN_2022_Arviliit_edna_COI_rainbowbridge_output.csv")
+
+### Turning all NA and "dropped" from taxonomic classiciation into blanks across dataframe
+df_COI[df_COI=="dropped"]<-""
+df_COI[is.na(df_COI)]<-""
+
+# Removing all non metazoans minus rhodophyta and Phaeophyceae, mammal contaminants like "Hominidae", "Bovidae" , etc.
+df_COI2<- df_COI %>% filter(! family %in% c("Bovidae","Canidae","Suidae","Felidae","Elephantidae","Phasianidae"))  %>%
+filter(! order %in% c("Primates","Lagomorph","Squamata")) %>% 
+filter (! class %in% c("Insecta","Arachnida")) %>% 
+  filter ( class == "Phaeophyceae"| phylum == "Rhodophyta" |kingdom == "Metazoa" ) %>%
+### Also, any sequence only identified to Actinopygeri is out. This shouldn't be the case with vertebrates.
+  filter(order != "" | family != "") |> 
+  # universally calling kingdom for the algae Plantae 
+  mutate(kingdom = ifelse(kingdom == "", "Plantae", kingdom))
+
+
+# No need for domain
+df_COI2$domain<-NULL
+
+
+```
+
+#### Cleaning, Checking, and Removing Negatives
+
+```{r}
+
+df_meta<-df_COI2[,1:14]
+neg_COI<-df_COI2[,15:ncol(df_COI2)] 
+rownames(neg_COI)<-df_COI2$OTU
+#Summing up all controls to subtract against data
+Sum_COI <- as.data.frame(neg_COI %>%  select(contains(c("FN","EN","pos","neg", "en", "positive","negative", "POS","NEG","Pos","Neg"))) %>%  rowSums())
+colnames(Sum_COI)<-"discard"
+
+# substrating the summed negatives and positives from the dataset
+neg_COI <- neg_COI-Sum_COI$discard 
+# Removing any negative values and singletons
+neg_COI[neg_COI<2] <- 0
+
+# Removing all controls                         
+neg_COI<-neg_COI %>% select(-contains(c("EN","FN","pos","neg","Sum","postive","negative", "POS","NEG", "Pos","Neg")))
+# adding back OTU column
+neg_COI$OTU<-rownames(neg_COI)
+# bringing column to front
+neg_COI <- neg_COI %>% select("OTU", everything()) 
+# Summing rows to remove all 0 values
+neg_COI$sum<-rowSums(neg_COI[,2:ncol(neg_COI)])
+# removing rows with 0 values
+neg_COI<-subset(neg_COI, sum > 0)
+neg_COI$sum<-NULL
+
+
+```
+
+### Abundance Filtration
+
+```{r}
+
+abun_COI<-as.data.frame(neg_COI[,2:ncol(neg_COI)])
+rownames(abun_COI)<-neg_COI$OTU
+total<-colSums(abun_COI)
+
+# Because these sequences were also placed on the sequencer with samples from other regions beyond the Hudson Bay, we chose to conduct abundance filtration to reduce any sequencing errors from possible sequencer lane jumping
+rel_COI <- as.data.frame(abun_COI)
+for (i in 1:ncol(abun_COI))  rel_COI[,i] <- abun_COI[,i]/total[i] 
+rel_COI2<-as.data.frame(lapply(rel_COI, function(x){replace(x,x <= 0.0005,0)}))
+rel_COI2$OTU<-neg_COI$OTU
+rel_COI2 <- rel_COI2 %>% select("OTU", everything()) 
+rel_COI2[is.na(rel_COI2)]<- 0
+rel_COI2$Reads<-rowSums(rel_COI2[,2:ncol(rel_COI2)])
+rel_COI3<-subset(rel_COI2, Reads != 0)
+rel_COI3$Reads<-NULL
+
+#Back Calculating to whole numbers
+whole_COI<-rel_COI3[,2:ncol(rel_COI3)]
+whole_COI2<-whole_COI
+for (i in 1:ncol(whole_COI))  whole_COI2[,i] <- whole_COI[,i]*total[i] 
+whole_COI2$OTU<-rel_COI3$OTU
+whole_COI2 <- whole_COI2 %>% select("OTU", everything()) 
+
+
+```
+
+
+#### Collapsing Taxonomic Data
+
+
+```{r}
+# If choose not to do abundance filtration, then switch whole_df with neg_df
+
+taxcol_COI<-right_join(df_meta,whole_COI2,  by = "OTU")
+
+### What are the pid's across taxa
+aggregate(OTU ~ pid, data = taxcol_COI, FUN = length)
+
+
+# Collapsing  taxonomy to species and summarizing the columns - note OTU is REMOVED
+collapse_COI<- taxcol_COI %>% 
+  group_by(kingdom,phylum,class,order,family,genus,species)  %>%
+            summarise_if(is.numeric, sum) 
+
+collapse_COI<-collapse_COI[
+  with(collapse_COI, order(kingdom,phylum,class,order,family,genus,species)),
+]  
+
+# Removing columns that were numeric metadata
+collapse_COI$seq_length<-NULL
+collapse_COI$unique_hits<- NULL
+collapse_COI$taxid<- NULL
+collapse_COI$hits<- NULL
+
+# Collapsing by OTU name based on taxonomy which adds all OTUs collapse together into the OTU column for reference
+names_COI<-as.data.frame(aggregate(OTU~kingdom+phylum+class+order+family+genus+species, taxcol_COI, toString))
+
+names_COI<-names_COI[
+  with(names_COI, order(kingdom,phylum,class,order,family,genus,species)),
+] 
+
+# Adding the OTU collapsed name 
+collapse_COI$zotu_All<-names_COI$OTU  
+# Checking if there are any mislinks
+check<-anti_join( collapse_COI,names_COI, by = c("phylum","class","order","family","genus","species"))
+
+# Getting a column of just one OTU name rather than all of them for easier data manipulation for later
+collapse_COI$OTU<-gsub("^(.*?),.*", "\\1", collapse_COI$zotu_All)
+
+# Bringing columns to from
+collapse_COI <- collapse_COI %>% 
+  select(c("zotu_All","OTU"), everything()) 
+
+
+```
+
+
+#### Adding Common Names - Target Taxa
+
+```{r}
+
+cleaned_data_COI <- collapse_COI %>%
+   mutate(common_name = case_when(
+     (family == "Monodontidae") ~"Beluga",
+        (order == "Euphausiacea")~ "Krill",
+        (order == "Actiniaria") ~ "Sea anenome",
+        (order == "Aplysiida" | order == "Cephalaspidea" | order == "Nudibranchia" | order == "Pleurobranchida") ~ "Sea slugs",
+        (order =="Stauromedusae") ~ "Stalked jellyfish",
+        (order == "Amphipoda") ~ "Amphipod",
+        (class == "Actinopteri") ~ "Fish",
+        (class == "Copepoda") ~"Copepod",
+        (class == "Hexanauplia") ~"Copepod",
+        (class == "Thecostraca") ~ "Barnacle",
+        (class == "Holothuroidea") ~ "Sea cucumber",
+        (class == "Appendicularia") ~"Larvacean",
+        (class == "Asteroidea") ~ "Sea stars",
+        (class == "Octocorallia") ~"Soft coral",
+        (class == "Gastropoda") ~ "Sea snails",
+        (class == "Florideophyceae") ~ "Red algae",
+        (class == "Phaeophyceae") ~ "Brown algae",
+        (class == "Echinoidea") ~ "Sea urchin",
+        (class == "Ophiuroidea") ~ "Brittle star",
+        (class == "Palaeonemertea") ~ "Ribbon worm",
+        (class == "Scyphozoa") ~ "Jellyfish",
+        (class == "Hydrozoa") ~ "Hydroid",
+        (class == "Ascidiacea") ~ "Tunciate",
+        (class == "Crinoidea") ~  "Crinoid",
+        (class == "Polyplacophora") ~  "Chiton",
+        (class == "Cubozoa") ~ "Box jelly",
+        (class == "Bivalvia") ~ "Bivalve",
+        (phylum == "Annelida") ~ 'Marine worm',
+        (phylum == "Porifera") ~ 'Sponges',
+        (phylum == "Nematoda") ~ 'Nematodes',
+        (phylum == "Nemertea") ~ 'Ribbon worm',
+        (phylum == "Bryozoa") ~ 'Bryozoans',
+        (phylum == "Platyhelminthes") ~ "Flat worm",
+        (phylum == "Chaetognatha") ~ 'Arrow Worm',
+        (phylum == "Porifera") ~ 'Sponges',
+        (phylum == "Entoprocta") ~ 'Goblet worm',
+        (phylum == "Rotifera") ~ 'Rotifer',
+        (phylum == "Gastrotricha") ~ "Gastrotrich",
+        (phylum == "Chlorophyta") ~ "Green algae"))
+
+unk<-subset(cleaned_data_COI, is.na(common_name))
+
+cleaned_data_COI <- cleaned_data_COI %>% select("common_name", everything())  |> 
+  filter(!str_detect(species, "\\d"))
+
+
+### Keeping only true species names, 
+
+```
+
+
+## Creating site level dataframe by merging replicates and rarfying sequences by site
+
+```{r}
+
+## Getting just the data without the metadata
+site_merge_COI<-cleaned_data_COI[,11:ncol(cleaned_data_COI)]
+site_merge_COI$OTU<-cleaned_data_COI$OTU
+
+# Pivoting the data so that the sample name can be used to create the site name
+site_merge_COI2<- site_merge_COI %>% 
+  pivot_longer(cols = -OTU, names_to = "Sample", values_to = "Sequence") %>% 
+ #need to remove the station/replicate names
+mutate(ps_site_id = str_remove(Sample, pattern = "_10m.*")) %>% 
+ mutate(ps_site_id = str_remove(ps_site_id, pattern = "_00m.*")) %>% 
+  # adding metadata so can select only arviliit
+  left_join(meta_edna, by = "ps_site_id") %>% 
+ # Converting data  back wide to merge back the taxon data
+pivot_wider(id_cols = c(OTU),names_from = ps_site_id, values_from = Sequence, values_fn = sum) %>% 
+  # pivot_wider(id_cols = c(OTU),names_from = ps_site_id, values_from = Sequence, values_fn = sum) %>% 
+  # removing rows of all zeros
+  filter(if_any(!matches("OTU"), ~ . != 0))
+  
+# What are the summed sequences per site?
+sort(colSums(site_merge_COI2[,2:ncol(site_merge_COI2)]), decreasing = T)
+range(sort(colSums(site_merge_COI2[,2:ncol(site_merge_COI2)]), decreasing = T))
+
+# Rarefying
+ subsample_site_COI<-as.data.frame(t(site_merge_COI2[,2:ncol(site_merge_COI2)]))
+ colnames(subsample_site_COI)<-site_merge_COI2$OTU
+
+ subsample_site_COI2<-rrarefy.perm(subsample_site_COI,min(rowSums(subsample_site_COI)), n= 100, round.out = T)
+ subsample_site_COI2<-as.data.table(subsample_site_COI2)
+ subsample_site_COI3<-subsample_site_COI2[,colSums(subsample_site_COI2 != 0) > 0, with = F]
+ rowSums(subsample_site_COI3)
+ rownames(subsample_site_COI3)<-rownames(subsample_site_COI)
+ 
+# Adding some metadata to the file
+ site_rarefy_COI<-as.data.frame(t(subsample_site_COI3))
+ colnames(site_rarefy_COI)<-rownames(subsample_site_COI3)
+ site_rarefy_COI$OTU<-rownames(site_rarefy_COI)
+ 
+ # Merging back metadata
+merged_site_COI<-right_join(cleaned_data_COI[,1:10], site_rarefy_COI, by = "OTU")
+
+write.csv(merged_site_COI, "~/GitHub/prj-Canada-Arqvilliit/DataDryad/CAN_2022_Arviliit_edna_COI_site_data_cleaned.csv", row.names = F)
+
+```
+
+
+## Creating total surface/depth collection dataframe, merging replicates
+
+```{r}
+
+## Getting just the data without the metadata
+collection_merge_COI<-cleaned_data_COI[,11:ncol(cleaned_data_COI)]
+collection_merge_COI$OTU<-cleaned_data_COI$OTU
+
+collection_merge_COI2<- collection_merge_COI %>% 
+  pivot_longer(cols = -OTU, names_to = "Sample", values_to = "Sequence") %>% 
+  # to pool to surface/depth
+    mutate(ps_site_type_id = Sample) %>% 
+    mutate(ps_site_type_id = str_replace(ps_site_type_id,"00m.*","surface")) %>% 
+    mutate(ps_site_type_id = str_replace(ps_site_type_id,"05m.*","depth")) %>% 
+    mutate(ps_site_type_id = str_replace(ps_site_type_id,"10m.*","depth")) %>%
+    mutate(ps_site_type_id = str_remove(ps_site_type_id,".*_")) %>%
+ # Converting data  back wide to merge back the taxon data
+pivot_wider(id_cols = c(OTU),names_from = ps_site_type_id, values_from = Sequence, values_fn = sum) 
+  
+sort(colSums(collection_merge_COI2[,2:ncol(collection_merge_COI2)]), decreasing = T)
+
+
+### Rarefying Data 
+
+subsample_type_COI<-as.data.frame(t(collection_merge_COI2[,2:ncol(collection_merge_COI2)]))
+colnames(subsample_type_COI)<-collection_merge_COI2$OTU
+
+subsample_type_COI2<-rrarefy.perm(subsample_type_COI,min(rowSums(subsample_type_COI)), n= 100, round.out = T)
+ subsample_type_COI2<-as.data.table(subsample_type_COI2)
+ subsample_type_COI3<-subsample_type_COI2[,colSums(subsample_type_COI2 != 0) > 0, with = F]
+ rowSums(subsample_type_COI3)
+ rownames(subsample_type_COI3)<-rownames(subsample_type_COI)
+ 
+# # Adding some metadata to the file
+ type_rarefy_COI<-as.data.frame(t(subsample_type_COI3))
+ colnames(type_rarefy_COI)<-rownames(subsample_type_COI3)
+ type_rarefy_COI$OTU<-rownames(type_rarefy_COI)
+ 
+ # Merging back metadata
+merged_type_COI<-right_join(cleaned_data_COI[,1:10], type_rarefy_COI, by = "OTU")
+
+write.csv(merged_type_COI, "~/GitHub/prj-Canada-Arqvilliit/DataDryad/CAN_2022_Arviliit_edna_COI_collection_type_cleaned.csv", row.names = F)
+
+```
+
+
+## Making appendix
+
+```{r}
+
+edna_appendix<-merged_site_COI %>% 
+    pivot_longer(cols = starts_with("CAN_"),
+                  names_to = "ps_site_id",values_to = "sequence") %>% left_join(meta_edna, by = "ps_site_id", relationship = "many-to-many") %>% 
+  filter(sequence > 0) %>% 
+  filter(species != "") %>% 
+  group_by(common_name, phylum, class, order,family, species, subregion) %>% 
+  dplyr::summarise(sequence = sum(sequence)) %>% 
+  select(-sequence) %>% 
+    mutate(marker = "COI") |> 
+  mutate(rep = 1) %>% 
+  pivot_wider(names_from = subregion, values_from = rep) %>% 
+mutate(across(everything(), ~ replace(.x, is.na(.x), " "))) 
+
+
+write.csv(edna_appendix, "CAN_2022_COI_appendix_species.csv", row.names = F)
+
+
+```
+

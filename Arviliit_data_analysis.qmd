@@ -1,0 +1,1512 @@
+---
+title: "Arviliit paper code"
+execute: 
+  echo: false
+number-sections: true
+author: "Molly Timmers"
+format:
+     html:
+       toc: true
+       self-contained: true
+       toc-location: left
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+rm(list = ls())
+options(repos="https://cran.rstudio.com" )
+
+library(tidyverse) 
+library(ggplot2) 
+library(vegan) 
+library(corrplot) 
+library(ggVennDiagram)
+library(ggvenn)
+library(readxl)
+
+
+
+
+```
+
+# Data
+
+### Line Point Intercept (LPI) Data
+
+Bringing in the LPI cover by taxa file and a taxa file with extended taxonomy from WoRMS.
+
+```{r}
+
+lpi_cover_by_taxa<-read.csv("CAN_2022_Arviliit_uvs_lpi_cover_by_taxa.csv") |> mutate(functional_group = ifelse(functional_group == "Bare rock/diatoms", "bare.rock.diatoms", functional_group))
+
+lpi_taxa<-read.csv("CAN_2022_Arviliit_uvs_lpi_taxa.csv")
+
+sites<-read.csv("CAN_2022_Arviliit_uvs_site_metadata.csv") 
+
+# Algae Diversity
+lpi_cover_by_taxa %>% 
+  filter(functional_group %in% c("algae_erect","algae_encrusting","cca", "Kelp")) %>% 
+  distinct(functional_group,taxon)
+
+
+```
+
+##### Benthic Cover by Site
+
+Obtaining benthic cover based on functional group and plotting this in a standard bar graph and then producing a file to import into qGIS to create the benthic pies, figure 2.
+
+```{r}
+benthic_cover<- lpi_cover_by_taxa %>% 
+ group_by(ps_site_id, functional_group) %>%
+  dplyr::summarize(cover = sum(pct_cover) ) %>%
+  # because this site had two depths, they were shown as independent stations rather than merged to site level, making a site level cover 
+  mutate(cover = ifelse(ps_site_id == "CAN_2022_uvs_035", cover/2, cover)) |>   mutate(site_number = stri_sub(ps_site_id,-3,-1)) %>% 
+  group_by(site_number) %>% 
+  mutate(total = sum(cover)) 
+
+
+#checking that everything equals 100%
+ benthic_cover%>%
+   group_by(ps_site_id)  %>%
+    dplyr::summarise(percent = sum(cover))
+
+ # ordering functional groups for plotting
+benthic_cover$functional_group2 <- factor(benthic_cover$functional_group, levels=c("Kelp","cca","algae_encrusting",'algae_erect', 'bare.rock.diatoms','Gravel','Sediment',"Mussels", 'Other'))
+
+
+ggplot(benthic_cover, aes(site_number, cover, fill = functional_group2))+
+  geom_bar(stat = "identity", color = "black") +
+ scale_fill_manual(name = "", values =c( "cca" = "red", "Mussels" = "yellow",  "Kelp" = "palegreen", "algae_erect" = "darkgreen", "bare.rock.diatoms" = "gray", "Gravel" = "gray40", "Sediment" = "black", "algae_encrusting"="green3",  "Other" = "sienna" ))+
+                   #,  labels = c("Sediment and Rubble","Other","Sponges","Cyanobacteria","Turf","Erect algae","Encrusting algae (non CCA)", "Soft coral","CCA","Live coral"))+ 
+  scale_y_continuous(expand = c(0, 0), limits = c(0, 101))+
+  xlab("")+
+  ylab("% Benthic Cover")+
+  theme_bw()+
+theme(axis.text=element_text(size=16),
+        axis.title=element_text(size=16),
+      legend.text=element_text(size=12),
+        strip.background =element_rect(fill="white"),
+  strip.text = element_text(colour = 'black', size = 12, face="bold"),
+  panel.spacing = unit(2, "lines"),
+        plot.title = element_text( size = 20, face = "bold"),
+        legend.position = "bottom")
+
+
+### Exporting sites metrics to make pies in QGIS for map
+
+benthic_pies<-benthic_cover |> 
+  pivot_wider(id_cols = "ps_site_id", names_from = "functional_group", values_from = cover, values_fill = 0) |> 
+  left_join(sites[,c("ps_site_id","subregion", "latitude", "longitude")], by = "ps_site_id") |> 
+  as.data.frame() 
+write.csv("benthic_pies_qgis.csv", row.names = F)
+
+
+```
+
+##### Benthic Cover Metrics
+
+Obtaining the various metrics that were called out in the paper
+
+```{r}
+### Number of sites with highest functional group cover
+funcover<-benthic_cover %>% 
+  select(ps_site_id,site_number, functional_group,cover) %>%
+ slice_max(cover, n = 1) %>% 
+  mutate(rep = 1) %>% 
+  group_by(functional_group) %>% 
+  dplyr::summarise(total=sum(rep)) %>% 
+  mutate(percent = (total/16)*100)
+funcover
+
+
+funcoverfuncovertotal<-benthic_cover %>% 
+  group_by(functional_group) %>%
+  mutate(rep = 1) %>% 
+dplyr::summarise(total=sum(cover), SitePrevalance=sum(rep)) %>% 
+    mutate(MeanCoverOverall = (total/16)) %>% mutate(SitePercent = (SitePrevalance/16)*100) |> 
+  arrange(desc(MeanCoverOverall))
+ funcoverfuncovertotal 
+
+ taxabenthiccover<-lpi_cover_by_taxa %>% 
+  group_by(ps_site_id, taxon) %>%
+  dplyr::summarize(cover = sum(pct_cover) ) %>%
+  mutate(site_number = stri_sub(ps_site_id,-3,-1)) %>% 
+  group_by(site_number) %>% 
+  mutate(total = sum(cover)) 
+
+
+taxacover_total<-taxabenthiccover %>% 
+  group_by(taxon) %>%
+  mutate(rep = 1) %>% 
+  dplyr::summarise(total=sum(cover), SitePrevalance=sum(rep)) %>% 
+  mutate(MeanCoverOverall = (total/16)) %>% mutate(SitePercent = (SitePrevalance/16)*100) |> 
+  arrange(desc(MeanCoverOverall))
+taxacover_total
+
+
+```
+
+### Invert Data
+
+Bringing in all the invert files along with the site metadata
+
+```{r}
+
+# Invertebrates
+invert<-read.csv("CAN_2022_Arviliit_uvs_invert_by_station.csv")
+
+invert_taxa<-read.csv("CAN_2022_Arviliit_uvs_invert_taxa.csv")
+
+# habitat labels without "|" so contrast names are readable: cobble-gravel, bedrock-sediment, bedrock-boulder
+  sites$habitat <- str_trim(gsub(" \\| ", "-", sites$habitat))
+
+### adding functional group to invert
+invert<-invert |> 
+  left_join(invert_taxa[,c("feeding_guild","taxon")], by = "taxon" ) |> 
+  left_join(sites, by = "ps_site_id")
+
+### Appendix
+# Making appendix to clean up names per reviewer
+invert_appen<-invert|> 
+  select(-feeding_guild) |> 
+  left_join(invert_taxa, by = "taxon") |> 
+  group_by(subregion, feeding_guild, alpha_id,phylum, class, order, family, genus, taxon) |> 
+  summarize(count = sum(n_ind)) |> 
+  pivot_wider(names_from = subregion, values_from = count, values_fill = 0) |> 
+  write.csv("Invert_Appendix.csv", row.names = F)
+```
+
+##### Site Diversity - Invert
+
+```{r}
+# Overall taxa diversity
+invert_taxa %>%
+  filter(!is.na(taxon), taxon != "") %>%
+  summarise(unique_count = n_distinct(taxon))
+
+# Number of phyla
+invert_taxa %>%
+  filter(!is.na(phylum), phylum != "") %>%
+  summarise(unique_count = n_distinct(phylum))
+
+# Number of classes
+invert_taxa %>%
+  filter(!is.na(class), taxon != "") %>%
+  summarise(unique_count = n_distinct(class))
+
+# Number of orders
+invert_taxa %>%
+  filter(!is.na(order), order != "") %>%
+  summarise(unique_count = n_distinct(order))
+
+# Number of families
+invert_taxa %>%
+  filter(!is.na(family), family != "") %>%
+  summarise(unique_count = n_distinct(family))
+
+# Number of genera
+invert_taxa %>%
+  filter(!is.na(genus), genus != "") %>%
+  summarise(unique_count = n_distinct(genus))
+
+
+# Station richness and abundance
+invert_station<-invert %>% 
+  filter(n_ind != 0) %>% 
+  group_by(taxon, ps_site_id) %>% 
+  dplyr::summarise(Count = sum(n_ind)) %>% 
+  mutate(Rep = 1) %>% 
+  group_by(ps_site_id) %>% 
+  dplyr::summarise(Rich = sum(Rep), total = sum(Count))
+invert_station
+
+range(invert_station$Rich)
+mean(invert_station$Rich)
+sd(invert_station$Rich)
+range(invert_station$total)
+mean(invert_station$total)
+sd(invert_station$total)
+
+
+# Guild richness and abundance
+invert_div_station_guild<-invert %>% 
+  filter(n_ind != 0) %>% 
+  group_by(ps_site_id, taxon, feeding_guild) %>% 
+  dplyr::summarise(Count = sum(n_ind)) %>% 
+  mutate(Rep = 1) %>% 
+  group_by(ps_site_id, feeding_guild) %>% 
+  dplyr::summarise(Rich = sum(Rep), total = sum(Count))
+invert_div_station_guild
+
+```
+
+##### Site Density  - Invert
+
+```{r}
+
+# Density by taxon overall
+invert_density <- invert %>%
+  group_by(ps_site_id, taxon) %>%
+  summarise(count = sum(n_ind), .groups = "drop") %>%
+  # zeros for sites where a taxon was not seen
+  complete(ps_site_id, taxon, fill = list(count = 0)) %>%  
+  # calculating m2
+  mutate(ind_m2 = count / 100) %>%
+  group_by(taxon) %>%
+  summarise(mean_m2 = mean(ind_m2),
+            sd_m2   = sd(ind_m2),
+            se_m2   = sd(ind_m2) / sqrt(n()),
+            min_m2  = min(ind_m2),
+            max_m2  = max(ind_m2),
+            freq    = 100 * mean(ind_m2 > 0),     # % of sites occupied
+            .groups = "drop") |> 
+  arrange(desc(mean_m2)) 
+  invert_density
+
+# Frequency of occurence
+freqInv<-invert %>% 
+  group_by (ps_site_id, taxon) %>% 
+  dplyr::summarize(count = sum(n_ind)) %>%
+  filter(count != 0) %>% 
+  group_by(taxon) %>% 
+  dplyr::summarise(freq = n()) %>% 
+   mutate(percentFreq = freq/16 *100) |> 
+  arrange(desc(freq))
+freqInv
+
+```
+
+##### PERMANOVA assemblage with islands and habitat  - Invert
+
+```{r}
+
+
+# creating organism matrix
+invert_wide<-invert %>% 
+  group_by(ps_site_id,taxon) %>% 
+  summarise(n_ind = sum(n_ind), .groups = "drop") %>% 
+  pivot_wider(id_cols = c("ps_site_id"), names_from = "taxon", values_from = "n_ind",values_fill = 0) %>% 
+  ungroup() %>% 
+  arrange(ps_site_id) |> 
+  select(-ps_site_id)
+
+# metadata
+meta_perm <- sites %>%
+  select(ps_site_id, subregion, habitat) %>%
+  arrange(ps_site_id) |> 
+  select(-ps_site_id)
+
+
+inv_hel<-  decostand(invert_wide, "hellinger")
+inv_hel_bray <- vegdist(inv_hel, "bray")
+
+
+### PERMANOVA - Abundance
+## By Island
+set.seed(123) # For reproducible permutation results
+permanova_invert_island <- adonis2(
+  inv_hel_bray ~ subregion, 
+  data = meta_perm, 
+  permutations = 9999)
+print(permanova_invert_island)
+#Betadisperse
+print(permutest(betadisper(inv_hel_bray, meta_perm$subregion), permutations = 9999))
+
+
+## By Habitat
+set.seed(123) 
+permanova_invert_habitat <- adonis2(
+  inv_hel_bray ~ habitat, 
+  data = meta_perm, 
+  permutations = 9999)
+print(permanova_invert_habitat)
+#Betadisperse
+print(permutest(betadisper(inv_hel_bray, meta_perm$habitat), permutations = 9999))
+
+
+
+```
+
+##### SIMPER on habitat  - Invert
+
+```{r}
+
+# making simper function because only want top 10 and I'd like the output to be more digestible by providing actually percentages.
+
+simper_table <- function(comm, group, n_top = 10) {
+  set.seed(123)
+  # running vegan simper function
+  sim <- simper(comm, group, permutations = 9999)    
+  # getting the summary output, ensuring order of contribution from high to low
+  s   <- summary(sim, ordered = TRUE)   
+    # drop taxa absent from both groups
+  map_dfr(names(s), function(n) {
+    x <- s[[n]][!is.na(s[[n]]$p), ]                       # making output
+    tibble(comparison  = n,
+           taxon       = rownames(x),                                 contrib_pct = round(100 * x$average / sum(x$average), 1),
+           cum_pct     = round(100 * x$cumsum, 1),
+           # average contribution 
+           ava         = round(x$ava, 3),                 
+           avb         = round(x$avb, 3),
+            p           = x$p,
+           p_fdr       = p.adjust(x$p, method = "BH")) %>%           
+      slice_head(n = n_top)
+  })
+}
+
+
+simper_invert <- simper_table(inv_hel, meta_perm$habitat)   
+
+write.csv(simper_invert, "simper_habitat_invertebrates.csv", row.names = FALSE)
+
+
+```
+
+PERMANOVA with Benthic cover  - Invert
+
+```{r}
+#### Which cover types had signficance on the assemblage?
+cover_test<-benthic_cover %>% 
+  pivot_wider(id_cols = c("ps_site_id"), names_from = "functional_group", values_from = "cover",values_fill = 0) %>% 
+  ungroup() %>% 
+  arrange(ps_site_id) |> 
+  select(-ps_site_id)
+
+# getting inverts to community matrix
+invert_comm<-invert %>% 
+  filter(n_ind > 0) %>% 
+  # Removing Mytilus cause it's also a cover
+  filter(taxon != "Mytilus spp.") |> 
+  group_by(ps_site_id,taxon) %>% 
+  dplyr::summarise(n_ind = sum(n_ind)) %>% 
+  pivot_wider(id_cols = c("ps_site_id"), names_from = "taxon", values_from = "n_ind",values_fill = 0) %>% 
+  ungroup() %>% 
+  arrange(ps_site_id) |> 
+  select(-ps_site_id)
+
+# Bray-Curtis on the Hellinger-transformed assemblages
+dist_invert_comm <- vegdist(decostand(invert_comm, "hell"), method = "bray")    
+
+# Creating function to map through the covers and provide results
+perm_tab <- map_dfr(names(cover_test), function(v) {
+  set.seed(123) # same seed for each cover type
+  a <- adonis2(dist_invert_comm ~ x,
+               data = data.frame(x = cover_test[[v]]),
+               permutations = 9999)
+  tibble(cover = v,
+         R2       = a$R2[1],
+         pseudo_F = a$F[1],
+         p        = a$`Pr(>F)`[1])
+}) %>%
+  # correction across the cover types tested
+  arrange(p)
+print(perm_tab)
+
+
+```
+
+##### RDA Analysis - Invert
+
+```{r}
+
+# Running decorana to see whether rda is suitable and it is
+dca_res <- decorana(invert_comm)
+dca_res
+
+### Getting LPI data in wide format 
+benthic_rda<-benthic_cover %>% 
+  pivot_wider(id_cols = c("ps_site_id"), names_from = "functional_group", values_from = "cover",values_fill = 0) %>% 
+  ungroup() %>% 
+  arrange(ps_site_id) |> 
+select(-ps_site_id)
+
+invert_rda<-decostand(invert_comm, "hell")
+rda_model_invert<-rda(invert_rda ~ ., benthic_rda) 
+vif.cca(rda_model_invert) 
+
+# Super high VIF and erect_algae is NA
+# which covers have low coveraged and not infrequent
+benthic_cover |> 
+  group_by(functional_group) |> 
+  summarise(total_cover = sum(cover),
+            frequency = n()) |> 
+  mutate(mean = total_cover/16) |> 
+  mutate(site_precentage = frequency/16)
+
+# Removing algae_erect, other, and sediment removed cause occurred < 25% of sites and contributed < 2% mean cover.
+benthic_rda<-benthic_rda |> 
+  select(-Sediment, -Other, -algae_erect)
+
+rda_model_invert<-rda(invert_rda ~ ., benthic_rda) 
+vif.cca(rda_model_invert) 
+
+# Kelp and bare rock diatoms still super high VIF
+### Examining correlations
+cor(benthic_rda, method = "spearman" ) # Kelp and bare rock and diatoms are negatively correlated
+
+# Using forward selection on the two to see whether to keep both or remove one
+check_model<-rda(invert_rda ~ Kelp + bare.rock.diatoms, benthic_rda) 
+set.seed(123)
+forward.sel(invert_rda, benthic_rda[,c("Kelp","bare.rock.diatoms")], alpha = 0.05)
+
+#Kelp significantly contributes to variation, adding bare rock doesn't so removing it.
+
+#rerunning model without bare rock/diatoms
+benthic_rda_adjusted<-benthic_rda |> 
+  select(-bare.rock.diatoms)
+
+rda_model_invert<-rda(invert_rda ~ ., benthic_rda_adjusted) 
+vif.cca(rda_model_invert) # now everything is < 2
+set.seed(123)
+anova.cca(rda_model_invert, permutations = 9999)
+set.seed(123)
+anova.cca(rda_model_invert, by = "margin", permutations = 9999)
+anova.cca(rda_model_invert, by = "axis", permutations = 9999)
+
+
+```
+
+###### Ordination Visualization - Invert
+
+```{r}
+
+meta_rda<-sites |> 
+  select(ps_site_id, subregion, habitat) |> 
+  arrange(ps_site_id)
+
+
+# axis labels: % of total variance on the first two constrained axes
+ev <- 100 * rda_model_invert$CCA$eig / rda_model_invert$tot.chi
+xl <- paste0("RDA1 (", round(ev[1], 1), "%)")
+yl <- paste0("RDA2 (", round(ev[2], 1), "%)")
+
+
+ArqPlot <- ordiplot(rda_model_invert, type = "n", scaling = 2, xlab = xl, ylab = yl, ylim = c(-1.5, 1))
+points(ArqPlot, "sites", pch = 21, bg = "orange",col = "black", lwd = 0.5,cex = 2,select =  meta_rda$subregion == "Nanuttuut Akulinga (Water Island)")
+points(ArqPlot, "sites", pch = 21, bg = "cyan2",cex = 2,col = "black", lwd = 0.5,select = meta_rda$subregion == "Illutalik (House Island)")
+points(ArqPlot, "sites", pch = 21, bg = "pink",col = "black", lwd = 0.5,cex = 2,select = meta_rda$subregion == "Pamialluq (Eddy Island)")
+points(ArqPlot, "sites", pch = 21, bg = "gray", col = "black",lwd = 0.5,cex = 2,select = meta_rda$subregion == "Akulliq Kittisiq (J. Gordon Island)")
+points(ArqPlot, "sites", pch = 21, bg = "yellow2",col = "black",lwd = 0.5,cex = 2, select = meta_rda$subregion == "Nunarruq (Gilmour Island)")
+points(ArqPlot, "sites", pch = 21, bg = "blue",col = "black",lwd = 0.5,cex = 2, select = meta_rda$subregion == "Arviliit (Perley Island)")
+points(ArqPlot, "sites", pch = 21, bg = "black",col = "black",lwd = 0.5,cex = 2, select = meta_rda$subregion == "Nanuttuut")
+points(ArqPlot, "sites", pch = 22 ,col = "gray20",cex = 4,lwd = 2.5, select = meta_rda$habitat == "cobble-gravel")
+points(ArqPlot, "sites", pch = 21,col = "gray20",cex =4,lwd = 2.5, select = meta_rda$habitat == "bedrock-sediment")
+points(ArqPlot, "sites", pch = 24, ,col = "gray20",cex = 4, lwd = 2.5,select = meta_rda$habitat == "bedrock-boulder")
+points(ArqPlot, "species",pch = 4)
+
+
+# model cover vectors (constraints) from the biplot scores, at the same scaling as the plot
+bp  <- scores(rda_model_invert, display = "bp", scaling = 2, choices = 1:2)
+mul <- ordiArrowMul(bp)                                   # same multiplier plot.cca uses
+arrows(0, 0, bp[, 1] * mul, bp[, 2] * mul, length = 0.08, col = "gray10", lwd = 1.5)
+text(bp[, 1] * mul * 1.12, bp[, 2] * mul * 1.12, labels = rownames(bp), col = "gray10", cex = 0.8)
+
+# bare rock/diatoms: not in the model, fitted passively for reference
+ef_bare <- envfit(rda_model_invert, benthic_rda["bare.rock.diatoms"], permutations = 999)
+plot(ef_bare, arrow.mul = mul, col = "gray50", lty = 2)
+
+# species vectors (FDR-adjusted), significant ones only
+set.seed(123)
+sp <- envfit(rda_model_invert, invert_rda, permutations = 9999)
+sp$vectors$pvals <- p.adjust(sp$vectors$pvals, method = "fdr")
+plot(sp, p.max = 0.05, col = "chocolate4", cex = 0.8)
+
+
+```
+
+##### Taxon Cover Correlations - Invert
+
+```{r}
+
+# Invert density by site m2
+invert_site_density_wide<-invert %>% 
+  group_by (ps_site_id, taxon) %>% 
+  dplyr::summarize(count = sum(n_ind)) %>%
+  # getting site density (100 = 2 transects at 25 x 2 meters)
+  mutate(ind_m2 = count/100)  %>%
+  pivot_wider(id_cols = ps_site_id, names_from = taxon, values_from = ind_m2, values_fill = 0) %>%
+  arrange(ps_site_id) |> 
+  ungroup() |> 
+  select(-ps_site_id) 
+
+
+cover_wide <- benthic_rda
+
+# only taking taxa present at >= 8 of the 16 sites
+keep <- names(invert_site_density_wide)[colSums(invert_site_density_wide > 0) >= 8]
+length(keep)                                                                             
+
+set.seed(123)
+# creating a data frame with those taxon present at >=8 of the sites and adding their correlation values to create a file for the supplements
+cor_df <- expand_grid(taxon = keep, cover = names(cover_wide)) %>%
+  # getting correlation data for each taxa within each habitat
+  mutate(cor_data = map2(taxon, cover, ~ cor.test(invert_site_density_wide[[.x]], cover_wide[[.y]], method = "spearman", exact = FALSE)),
+  # pulling out rho and p values into columns from 
+         rho  = map_dbl(cor_data, ~ unname(.x$estimate)),
+         p    = map_dbl(cor_data, ~ .x$p.value)) %>%
+  select(-cor_data) %>%
+  # adjusting p-values based on false discovery rate
+  mutate(q = p.adjust(p, method = "fdr")) %>%      
+  arrange(p)
+
+#which taxa were significant after fdr?
+cor_df %>% filter(q < 0.05)                         
+# exporting dataframe table for supplements
+write.csv(cor_df, "taxon_cover_spearman.csv", row.names = FALSE)
+
+```
+
+### Invert Guilds
+
+##### Overall - Invert
+
+```{r}
+
+# what's the max n_ind  at a site for each guild
+invert %>% 
+  select(ps_site_id, feeding_guild,n_ind) %>%
+  group_by(ps_site_id, feeding_guild) %>% 
+  dplyr::summarise(n_ind = sum(n_ind)) %>% 
+  group_by(feeding_guild) %>% 
+  slice(which.max(n_ind)) |> 
+  arrange(desc(n_ind))
+
+# were all guilds present at all sites?
+invert %>% 
+  select(ps_site_id, feeding_guild,n_ind) %>%
+  group_by(ps_site_id, feeding_guild) %>% 
+  dplyr::summarise(n_ind = sum(n_ind)) %>% 
+  filter(n_ind > 0) %>% 
+    mutate(rep = 1) %>% 
+  group_by(feeding_guild) %>% 
+ dplyr::summarise(total=sum(rep))
+
+# getting total n_ind per station
+allinverts_site<-aggregate(n_ind ~ps_site_id , data = invert,  FUN = sum)
+colnames(allinverts_site)[2]<-"total"
+
+# What was the mean proportion of each guild overall?
+invert %>% 
+  select(feeding_guild, ps_site_id,n_ind)  %>%
+  group_by(feeding_guild, ps_site_id) %>% 
+             dplyr::summarize(sum = sum(n_ind), mean = mean(n_ind)) %>% 
+  left_join(allinverts_site, by = "ps_site_id") %>% 
+  mutate(cover = (sum/total)*100) %>% 
+  group_by( ps_site_id) %>%
+  slice(which.max(cover)) %>% 
+  mutate(rep = 1) %>% 
+  group_by(feeding_guild) %>% 
+   dplyr::summarize(total = sum(rep)) %>% 
+  mutate(cover = total/16)
+
+# which guild had the highest diversity overall?
+invert %>% 
+  select(feeding_guild, taxon)  %>%
+  distinct() |> 
+  mutate(rep = 1) |> 
+  group_by(feeding_guild) |> 
+  summarize(richness = sum(rep))
+
+```
+
+##### By Site
+
+```{r}
+
+# getting total n_ind per station
+allinverts_site<-aggregate(n_ind ~ps_site_id , data = invert,  FUN = sum)
+colnames(allinverts_site)[2]<-"total"
+
+guild_by_station<-invert %>% 
+  select(feeding_guild, ps_site_id,n_ind)  %>%
+  group_by(feeding_guild, ps_site_id) %>% 
+             dplyr::summarize(sum = sum(n_ind), mean = mean(n_ind)) %>% 
+  left_join(allinverts_site, by = "ps_site_id") %>% 
+  mutate(cover = (sum/total)*100)
+
+# what's the proportional coverage range for the guilds?
+guild_by_station |> 
+  # choose a guild
+  filter(feeding_guild == "Passive suspension feeder") |> 
+  pull(cover) |> 
+  range()
+
+# Grapging out figure 6
+ggplot(guild_by_station, aes(x=ps_site_id, y=cover, fill = feeding_guild)) + 
+  geom_col(color = "black",width=0.85)+
+     ylab("Count Proportion")+
+  xlab("")+
+     scale_fill_manual(values = c("Grazer" = "green4",
+                               "Detritivore" = "bisque4",
+                               "Predator" = "magenta",
+                    "Passive suspension feeder" = "lightblue",
+                    "Active suspension feeder" = "orange"))+
+  theme_bw()+
+  
+  theme(axis.text.x = element_text(angle = 45, hjust=1),
+plot.background = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank())+
+  theme(axis.line.x = element_line(color="black", size = .5),
+        axis.line.y = element_line(color="black", size = .5))+
+  scale_y_continuous(expand = c(0,0),
+                   limits = c(0,101)) 
+
+
+
+```
+
+##### PERMANOVA as Guild with islands and habitat
+
+```{r}
+
+guild_wide<-invert %>% 
+  group_by(ps_site_id,feeding_guild) %>% 
+  summarise(n_ind = sum(n_ind), .groups = "drop") %>% 
+  pivot_wider(id_cols = c("ps_site_id"), names_from = "feeding_guild", values_from = "n_ind",values_fill = 0) %>% 
+  ungroup() %>% 
+  arrange(ps_site_id) |> 
+  select(-ps_site_id)
+
+
+
+# metadata
+meta_perm <- sites %>%
+  select(ps_site_id, subregion, habitat) %>%
+  arrange(ps_site_id) 
+
+# dropping ID column and making matrixes
+guild_mat <- decostand(guild_wide, "hellinger") 
+
+guild_hel <- vegdist(guild_mat, "bray")
+
+
+
+### PERMANOVA - Abundance
+## By Island
+set.seed(123) # For reproducible permutation results
+permanova_guild_island <- adonis2(
+  guild_hel ~ subregion, 
+  data = meta_perm, 
+  permutations = 9999)
+print(permanova_guild_island)
+#Betadisperse
+print(permutest(betadisper(guild_hel, meta_perm$subregion), permutations = 9999))
+
+
+## By Habitat
+set.seed(123) 
+permanova_guild_habitat <- adonis2(
+  guild_hel ~ habitat, 
+  data = meta_perm, 
+  permutations = 9999)
+print(permanova_guild_habitat)
+#Betadisperse
+print(permutest(betadisper(guild_hel, meta_perm$habitat), permutations = 9999))
+
+
+```
+
+
+### Fish Data
+
+```{r}
+
+#Fish Biomass
+
+fish<-read.csv("CAN_2022_Arviliit_uvs_fish_biomass_by_site.csv")
+
+# creating supplement for fish data
+fish_appen<-fish |> 
+  group_by(ps_site_id, taxon_valid_name) |> 
+  summarize(count = sum(n_ind)) |> 
+  pivot_wider(names_from = ps_site_id, values_from = count, values_fill = 0) |> 
+  write.csv("fish_appen.csv", row.names = F)
+
+
+
+```
+
+##### Basic Metrics  - Fish
+
+```{r}
+#how many taxa
+fish %>%
+  filter(!is.na(taxon_valid_name), taxon_valid_name != "") %>%
+  summarise(unique_count = n_distinct(taxon_valid_name))
+
+# average individuals per site
+fish |> 
+  group_by(ps_site_id) |> 
+  summarise(count = sum(n_ind)) |> 
+  summarise(mean=mean(count))
+ 
+
+# calculating overall numerical abundance proportions for taxa
+fish_basic_metrics<-fish %>% 
+  filter(n_ind != 0) %>% 
+  group_by (taxon_valid_name) %>% 
+  summarize(count = sum(n_ind),
+            frequency = n(),
+            biomass = sum(biomass_gr)) |> 
+  mutate(numerical_abundance = round(count/sum(count)*100,2)) |> 
+  mutate(numerical_biomass = round(biomass/sum(biomass)*100,2))
+
+
+
+# which islands were species detected
+fish_location<-fish %>% 
+  left_join(sites[,c("ps_site_id", "subregion")],by = "ps_site_id") |> 
+  group_by(taxon_valid_name, subregion) %>% 
+  dplyr::summarise(Count = sum(n_ind)) %>% 
+  pivot_wider(id_cols = "taxon_valid_name", names_from = "subregion", values_from = Count, values_fill = 0) %>%
+  filter(if_any(!matches("taxon_valid_name"), ~ . != 0.0))
+```
+
+##### Community Assemblages - PERMANOVA - Fish
+
+```{r}
+
+# creating organism matrix
+fish_wide<-fish %>% 
+  group_by(ps_site_id,taxon_valid_name) %>% 
+  summarise(n_ind = sum(n_ind), .groups = "drop") %>% 
+  pivot_wider(id_cols = c("ps_site_id"), names_from = "taxon_valid_name", values_from = "n_ind",values_fill = 0) %>% 
+  ungroup() %>% 
+  arrange(ps_site_id) |> 
+  select(-ps_site_id)
+
+# metadata
+meta_perm <- sites %>%
+  select(ps_site_id, subregion, habitat) %>%
+  arrange(ps_site_id)
+
+
+
+fish_hel<-  decostand(fish_wide, "hellinger")
+fish_hel_bray <- vegdist(fish_hel, "bray")
+
+
+### PERMANOVA - Abundance
+## By Island
+set.seed(123) # For reproducible permutation results
+permanova_fish_island <- adonis2(
+  fish_hel_bray ~ subregion, 
+  data = meta_perm, 
+  permutations = 9999
+)
+print(permanova_fish_island)
+
+#Betadisperse
+print(permutest(betadisper(fish_hel_bray, meta_perm$subregion), permutations = 9999))
+
+## By Habitat
+set.seed(123) 
+permanova_fish_habitat <- adonis2(
+  fish_hel_bray ~ habitat, 
+  data = meta_perm, 
+  permutations = 9999
+)
+print(permanova_fish_habitat)
+
+#Betadisperse
+print(permutest(betadisper(fish_hel_bray, meta_perm$habitat), permutations = 9999))
+
+
+```
+
+##### SIMPER - Fish
+
+```{r}
+# fish
+simper_fish   <- simper_table(fish_hel, meta_perm$habitat, n_top = 5)
+
+write.csv(simper_fish, "simper_habitat_fish.csv", row.names = FALSE)
+```
+
+##### RDA Analysis - Fish
+
+```{r}
+
+# Running decorana to see whether rda is suitable and it is
+dca_res <- decorana(fish_wide)
+dca_res
+
+## using the same 5 variables of benthic cover for fish.
+
+fish_rda<-decostand(fish_wide, "hell")
+rda_model_fish<-rda(fish_rda ~ ., benthic_rda_adjusted) 
+vif.cca(rda_model_fish) 
+set.seed(123)
+anova.cca(rda_model_fish, permutations = 9999)
+set.seed(123)
+anova.cca(rda_model_fish, by = "margin", permutations = 9999)
+
+
+```
+
+###### Ordination Visualization - Fish
+
+```{r}
+
+# axis labels: % of total variance on the first two constrained axes
+ev <- 100 * rda_model_fish$CCA$eig / rda_model_fish$tot.chi
+xl <- paste0("RDA1 (", round(ev[1], 1), "%)")
+yl <- paste0("RDA2 (", round(ev[2], 1), "%)")
+
+
+ArqPlot <- ordiplot(rda_model_fish, type = "n", scaling = 2, xlab = xl, ylab = yl, ylim = c(-1, 1))
+points(ArqPlot, "sites", pch = 21, bg = "orange",col = "black", lwd = 0.5,cex = 2,select =  meta_rda$subregion == "Nanuttuut Akulinga (Water Island)")
+points(ArqPlot, "sites", pch = 21, bg = "cyan2",cex = 2,col = "black", lwd = 0.5,select = meta_rda$subregion == "Illutalik (House Island)")
+points(ArqPlot, "sites", pch = 21, bg = "pink",col = "black", lwd = 0.5,cex = 2,select = meta_rda$subregion == "Pamialluq (Eddy Island)")
+points(ArqPlot, "sites", pch = 21, bg = "gray", col = "black",lwd = 0.5,cex = 2,select = meta_rda$subregion == "Akulliq Kittisiq (J. Gordon Island)")
+points(ArqPlot, "sites", pch = 21, bg = "yellow2",col = "black",lwd = 0.5,cex = 2, select = meta_rda$subregion == "Nunarruq (Gilmour Island)")
+points(ArqPlot, "sites", pch = 21, bg = "blue",col = "black",lwd = 0.5,cex = 2, select = meta_rda$subregion == "Arviliit (Perley Island)")
+points(ArqPlot, "sites", pch = 21, bg = "black",col = "black",lwd = 0.5,cex = 2, select = meta_rda$subregion == "Nanuttuut")
+points(ArqPlot, "sites", pch = 22 ,col = "gray20",cex = 3,lwd = 2.5, select = meta_rda$habitat == "cobble-gravel")
+points(ArqPlot, "sites", pch = 21,col = "gray20",cex =3,lwd = 2.5, select = meta_rda$habitat == "bedrock-sediment")
+points(ArqPlot, "sites", pch = 24, ,col = "gray20",cex = 3, lwd = 2.5,select = meta_rda$habitat == "bedrock-boulder")
+points(ArqPlot, "species",pch = 4)
+
+
+# model cover vectors (constraints) from the biplot scores, at the same scaling as the plot
+bp  <- scores(rda_model_fish, display = "bp", scaling = 2, choices = 1:2)
+mul <- ordiArrowMul(bp)                                   # same multiplier plot.cca uses
+arrows(0, 0, bp[, 1] * mul, bp[, 2] * mul, length = 0.08, col = "gray10", lwd = 1.5)
+text(bp[, 1] * mul * 1.12, bp[, 2] * mul * 1.12, labels = rownames(bp), col = "gray10", cex = 0.8)
+
+# bare rock/diatoms: not in the model, fitted passively for reference
+ef_bare <- envfit(rda_model_fish, benthic_rda["bare.rock.diatoms"], permutations = 999)
+plot(ef_bare, arrow.mul = mul, col = "gray50", lty = 2)
+
+# species vectors (FDR-adjusted), significant ones only
+set.seed(123)
+sp <- envfit(rda_model_fish, fish_rda, permutations = 9999)
+sp$vectors$pvals <- p.adjust(sp$vectors$pvals, method = "fdr")
+plot(sp, p.max = 0.05, col = "chocolate4", cex = 0.8)
+
+
+```
+
+##### Taxon Cover Correlations - Fish
+
+```{r}
+
+ 
+# taking previous site density df and making it wide
+fish_dens_wide <- fish %>%
+  group_by(ps_site_id, taxon_valid_name) |> 
+  summarise(count = sum(n_ind)) |> 
+  mutate(ind_m2 = count/100) |> 
+  pivot_wider(id_cols = ps_site_id, names_from = taxon_valid_name, values_from = ind_m2, values_fill = 0) %>%
+  arrange(ps_site_id) |> 
+  ungroup() |> 
+  select(-ps_site_id) 
+
+
+cover_wide <- benthic_rda
+
+# taxa present at >= 8 of the 16 sites
+keep_fish <- names(fish_dens_wide)[colSums(fish_dens_wide > 0) >= 8]
+length(keep_fish)                                                                                 # 18
+
+set.seed(123)
+cor_tab <- expand_grid(taxon = keep_fish, cover = names(cover_wide)) %>%
+  mutate(test = map2(taxon, cover, ~ cor.test(fish_dens_wide[[.x]], cover_wide[[.y]], method = "spearman", exact = FALSE)),
+         rho  = map_dbl(test, ~ unname(.x$estimate)),
+         p    = map_dbl(test, ~ .x$p.value)) %>%
+  select(-test) %>%
+  mutate(q = p.adjust(p, method = "fdr")) %>%       # across all taxon x cover tests (17 x 5 = 85)
+  arrange(p)
+
+cor_tab %>% filter(q < 0.05)                         # associations that survive correction
+write.csv(cor_tab, "taxon_cover_spearman_fish.csv", row.names = FALSE)
+
+```
+
+### eDNA Data
+
+##### Site Data - eDNA
+
+```{r}
+# COI marker
+COI<-read.csv("CAN_2022_Arviliit_edna_COI_site_data_cleaned.csv") |> 
+  # creating a taxon column that is lowest taxon as not everything it to species
+  mutate(across(kingdom:species, ~ na_if(trimws(.x), ""))) %>%
+  mutate(taxon = coalesce(species, genus, family, order, class, phylum, kingdom)) |> 
+  relocate(last_col())
+
+
+# 12S marker
+Riaz<-read.csv("CAN_2022_Arviliit_edna_Riaz_site_data_cleaned.csv")|> 
+  # creating a taxon column that is lowest taxon as not everything it to species
+  mutate(across(kingdom:species, ~ na_if(trimws(.x), ""))) %>%
+  mutate(taxon = coalesce(species, genus, family, order, class, phylum, kingdom))|> 
+  relocate(last_col())
+
+
+
+```
+
+##### Basic Metrics - eDNA
+
+```{r}
+
+# How many unique phyla, family, species, taxa between the two?
+coi_taxa<-COI |> 
+  select(common_name,taxon, phylum,class,order, family, genus, species) |> 
+  distinct() 
+
+riaz_taxa<-Riaz |> 
+   select(common_name,taxon, phylum,class,order, family, genus, species) |> 
+  distinct()
+
+# change out select value with phylum, family, genera, etc...
+rbind(coi_taxa,riaz_taxa) |> 
+  select(species) |> 
+  distinct() |> 
+  na.omit() |> 
+  tally() 
+
+# charismatic megafauna - Aves and Mammals
+rbind(coi_taxa,riaz_taxa) |> 
+  distinct() |> 
+  filter(class == "Mammalia")
+
+
+```
+
+###### COI metrics - eDNA
+```{r}
+###### COI 
+# total otus within common names
+COI |> 
+  distinct(taxon,common_name) |> 
+  mutate(rep = 1) |> 
+group_by(common_name) |> 
+  summarise (count = sum(rep)) |> 
+  arrange(desc(count))
+
+# known holoplanktonic groups - no holoplanktonic worm families in data but hydroid order, Narcomedusae is.
+# Proportion of OTUs that are holoplanktonic taxa
+holo<-c("Copepod","Rotifer","Arrow Worm","Krill")
+holo_hydroid<-coi_taxa |> filter(order == "Narcomedusae")
+coi_taxa |> 
+  filter(common_name %in% holo) |> 
+  rbind(holo_hydroid) |> 
+   distinct(taxon,common_name) |> 
+  mutate(rep = 1) |> 
+group_by(common_name) |> 
+  summarise (count = sum(rep)) |> 
+  arrange(desc(count))
+## 19 OTUS   
+19/68
+
+# Proportion of OTUs that are benthic invertebrates
+benthicinv<-c("Sponges","Sea urchin","Brittle star","Barnacle","Bivalve","Amphipod","Marine worm", "Hydroid")
+
+COI |> 
+ filter(order != "Narcomedusae") |> 
+  distinct(taxon,common_name) |> 
+  mutate(rep = 1) |> 
+group_by(common_name) |> 
+  summarise (count = sum(rep)) |> 
+  filter(common_name %in% benthicinv) |> 
+ summarise(count = sum(count)) |> 
+  summarise(count/68)
+
+### Read abundances
+coi_reads<-COI |> 
+    pivot_longer(cols = starts_with("CAN"),
+               names_to = "ps_site_id",
+               values_to = "sequence") |> 
+  group_by(common_name, phylum, class, order) |> 
+  summarise(sequence = sum(sequence)) |> 
+  ungroup() |> 
+  mutate(total = sum(sequence),
+            percent = round((sequence/total *100),2))
+  
+## Holoplanktonic reads
+coi_reads |> 
+  filter(common_name %in% holo) |> 
+  group_by(common_name) |> 
+  summarise(all = sum(sequence)) |> 
+  ungroup() |> 
+  mutate(total = sum(all), percent = round((all/total*100),2)) |> 
+  arrange(desc(percent))
+  
+
+# taxon with greatest number of reads
+COI |> 
+    pivot_longer(cols = starts_with("CAN"),
+               names_to = "ps_site_id",
+               values_to = "sequence") |> 
+  group_by(taxon) |> 
+  summarise(sequence = sum(sequence)) |> 
+  ungroup() |> 
+  mutate(total = sum(sequence),
+            percent = round((sequence/total *100),2)) |> 
+  # taking top 5
+  slice_max(order_by = percent, n = 5)
+
+### lots of Pseudocalanus...checking genus
+COI |> 
+    pivot_longer(cols = starts_with("CAN"),
+               names_to = "ps_site_id",
+               values_to = "sequence") |> 
+  group_by(genus) |> 
+  summarise(sequence = sum(sequence)) |> 
+  ungroup() |> 
+  mutate(total = sum(sequence),
+            percent = round((sequence/total *100),2)) |> 
+  # taking top 5
+  slice_max(order_by = percent, n = 5)
+
+```
+
+##### PERMANOVA - eDNA
+
+```{r}
+
+# Combining all data and getting into a presence and absence matrix
+
+all_edna<-Riaz |> 
+  rbind(COI) |> 
+  pivot_longer(cols = starts_with("CAN"),
+               names_to = "ps_site_id",
+               values_to = "sequence") |> 
+  filter(sequence >0) |> 
+  group_by(ps_site_id,taxon) |> 
+summarise(count = sum(sequence)) |> 
+  mutate(rep = 1) |> 
+  pivot_wider(id_cols = "ps_site_id", names_from = "taxon",values_from = rep, values_fill = 0) |> 
+  arrange(ps_site_id) |> 
+  ungroup() |> 
+  select(-ps_site_id)
+  
+
+all_edna_jaccard<-  vegdist(all_edna, "jaccard")
+
+
+
+### PERMANOVA - PA
+## By Island
+set.seed(123) # For reproducible permutation results
+permanova_edna_island <- adonis2(
+  all_edna_jaccard ~ subregion, 
+  data = meta_perm, 
+  permutations = 9999)
+print(permanova_edna_island)
+
+
+## By Habitt
+set.seed(123) # For reproducible permutation results
+permanova_edna_habitat <- adonis2(
+  all_edna_jaccard ~ habitat, 
+  data = meta_perm, 
+  permutations = 9999)
+print(permanova_edna_habitat)
+
+
+```
+
+
+
+##### Collection Type Data - eDNA
+
+```{r}
+
+type_coi <- read.csv("CAN_2022_Arviliit_edna_COI_collection_type_cleaned.csv") |> 
+# creating a taxon column that is lowest taxon as not everything it to species
+mutate(across(kingdom:species, ~ na_if(trimws(.x), ""))) %>%
+  mutate(taxon = coalesce(species, genus, family, order, class, phylum, kingdom)) |> 
+  relocate(last_col()) 
+
+type_riaz <- read.csv("CAN_2022_Arviliit_edna_Riaz_collection_type_cleaned.csv")|> 
+  # creating a taxon column that is lowest taxon as not everything it to species
+  mutate(across(kingdom:species, ~ na_if(trimws(.x), ""))) %>%
+  mutate(taxon = coalesce(species, genus, family, order, class, phylum, kingdom)) |> 
+  relocate(last_col()) 
+
+# which groups for surface and deep had greatest number of sequences for both COI and 12S
+type_coi2_seq<-type_coi |> 
+  group_by(common_name) |> 
+  summarize(surface = sum(surface), depth = sum(depth)) |> 
+  ungroup() |> 
+  mutate(surface_perc = round(surface/sum(surface)*100,2)) |> 
+  mutate(depth_perc = round(depth/sum(depth)*100,2)) 
+
+
+type_riaz2_seq<-type_riaz |> 
+  group_by(common_name) |> 
+  summarize(surface = sum(surface), depth = sum(depth)) |> 
+  ungroup() |> 
+  mutate(surface_perc = round(surface/sum(surface)*100,2)) |> 
+  mutate(depth_perc = round(depth/sum(depth)*100,2)) 
+
+# which groups for surface and deep had greatest number of otus for both COI and 12S
+
+type_coi2_otu<-type_coi |> 
+  pivot_longer(cols = c("surface","depth"),
+               names_to = "type",
+               values_to = "sequence") |> 
+  group_by(common_name, taxon, type) |> 
+  summarise(count=sum(sequence)) |> 
+  filter(count > 0) |> 
+  select(taxon, common_name, type) |> 
+  distinct() |> 
+  mutate(rep=1) |> 
+  pivot_wider(id_cols = c("common_name","taxon"), names_from = "type",values_from = rep, values_fill = 0) |> 
+  group_by(common_name) |> 
+  summarize(surface = sum(surface), depth = sum(depth)) |> 
+  ungroup() |> 
+  mutate(surface_perc = round(surface/sum(surface)*100,2)) |> 
+  mutate(depth_perc = round(depth/sum(depth)*100,2)) 
+
+
+
+type_riaz2_otu<-type_riaz |> 
+  pivot_longer(cols = c("surface","depth"),
+               names_to = "type",
+               values_to = "sequence") |> 
+  group_by(common_name, taxon, type) |> 
+  summarise(count=sum(sequence)) |> 
+  filter(count > 0) |> 
+  select(taxon, common_name, type) |> 
+  distinct() |> 
+  mutate(rep=1) |> 
+  pivot_wider(id_cols = c("common_name","taxon"), names_from = "type",values_from = rep, values_fill = 0) |> 
+  group_by(common_name) |> 
+  summarize(surface = sum(surface), depth = sum(depth)) |> 
+  ungroup() |> 
+  mutate(surface_perc = round(surface/sum(surface)*100,2)) |> 
+  mutate(depth_perc = round(depth/sum(depth)*100,2)) 
+
+
+```
+
+##### Pooled Surface/bottom VENN - eDNA
+
+```{r}
+
+### Combined
+
+type_edna<-type_riaz |> 
+  rbind(type_coi) |> 
+  pivot_longer(cols = c("surface","depth"),
+               names_to = "type",
+               values_to = "sequence") |> 
+  filter(sequence >0) |> 
+  select(taxon, type) |> 
+  distinct()
+ 
+
+vennlist<-split(type_edna$taxon,type_edna$type)
+
+ggVennDiagram(vennlist, label_alpha = 0, set_color = c("black", "gray2"), label_size = 8) +
+  ggtitle("All Markers") +
+  scale_fill_gradient(low = "gray",  high = "yellow2") +
+  scale_color_manual(values = c("black","gray2"))
+
+ggvenn(vennlist, auto_scale = T, fill_alpha = 0.4,fill_color = c("dodgerblue","yellow") )+
+   ggtitle("COI") 
+
+```
+
+##### COI and Riaz Surface/bottom VENN - eDNA
+
+```{r}
+
+### COI
+coi_venn<-type_coi |> 
+  pivot_longer(cols = c("surface","depth"),
+               names_to = "type",
+               values_to = "sequence") |> 
+  filter(sequence >0) |> 
+  select(taxon, type) |> 
+  distinct()
+ 
+
+vennlist_coi<-split(coi_venn$taxon,coi_venn$type)
+
+ggvenn(vennlist_coi, auto_scale = T, fill_alpha = 0.4,fill_color = c("dodgerblue","yellow") )+
+   ggtitle("COI") 
+
+ggVennDiagram(vennlist_coi, label_alpha = 0, set_color = c("black", "gray2"), label_size = 8, auto_scale = T) +
+   ggtitle("COI") +
+# scale_fill_gradient(low = "gray90",mid="cyan", high = "yellow2") +
+scale_fill_gradient2(low = "gray90", mid = "yellow", high = "gray40", midpoint = 25)+
+  scale_color_manual(values = c("black","gray2"))
+
+### Riaz
+riaz_venn<-type_riaz |> 
+  pivot_longer(cols = c("surface","depth"),
+               names_to = "type",
+               values_to = "sequence") |> 
+  filter(sequence >0) |> 
+  select(taxon, type) |> 
+  distinct()
+
+
+vennlist_riaz<-split(riaz_venn$taxon,riaz_venn$type)
+
+ggVennDiagram(vennlist_riaz, label_alpha = 0, set_color = c("black", "gray2"), label_size = 8, auto_scale = T) +
+  ggtitle("12S") +
+  scale_fill_gradient(low = "gray",  high = "yellow2") +
+  scale_color_manual(values = c("black","gray2"))
+
+ggvenn(vennlist_riaz, auto_scale = T, fill_alpha = 0.4,fill_color = c("dodgerblue","yellow") )+
+   ggtitle("12S") 
+```
+
+### Method Comparison Venn Diagram - edna vs uvs
+
+```{r}
+
+edna_species<-Riaz |> 
+  rbind(COI) |> 
+  pivot_longer(cols = starts_with("CAN"),
+               names_to = "ps_site_id",
+               values_to = "sequence") |> 
+  filter(sequence >0) |> 
+  filter(species != "") |> 
+  distinct(species) |> 
+  mutate(method = "edna")
+
+### Getting species from all underwater methods
+lpi_species<-lpi_taxa |> 
+  mutate(species = case_when(
+    str_detect(taxon, "\\bspp?\\.$") ~ NA_character_, # Removes "sp." and "spp."
+    taxon == family ~ NA_character_,                  # Removes family names
+    !str_detect(taxon, " ") ~ NA_character_,          # Removes single-word higher taxa
+    TRUE ~ taxon )) |> 
+    filter(!is.na(species)) |> 
+  select(species) |> 
+  mutate(method = "uvs")
+
+invert_species<-invert |> 
+  distinct(taxon) |> 
+  mutate(species = case_when(
+    str_detect(taxon, regex("\\bspp?\\.?\\d*\\b", ignore_case = TRUE)) ~ NA_character_,
+  #  taxon == family ~ NA_character_,
+    !str_detect(taxon, " ") ~ NA_character_,
+    TRUE ~ taxon
+  )) |> 
+  filter(!is.na(species)) |> 
+  select(species) |> 
+  mutate(method = "uvs")
+
+fish_species<-fish |> 
+  distinct(taxon_valid_name) |> 
+  mutate(species = case_when(
+    str_detect(taxon_valid_name, regex("\\bspp?\\.?\\d*\\b", ignore_case = TRUE)) ~ NA_character_,
+    #  taxon == family ~ NA_character_,
+    !str_detect(taxon_valid_name, " ") ~ NA_character_,
+    TRUE ~ taxon_valid_name
+  )) |> 
+  filter(!is.na(species)) |> 
+  select(species) |> 
+  mutate(method = "uvs")
+
+
+uvs_species<- lpi_species |> 
+  rbind(invert_species) |> 
+  rbind(fish_species)
+
+
+
+vennALL<-rbind(edna_species, uvs_species)
+
+vennlist_method<-split(vennALL$species,vennALL$method)
+
+ggVennDiagram(vennlist_method, label_alpha = 0, set_color = c("black", "gray2"), label_size = 8,  shape_id = "201") +
+ ggtitle("UVS and eDNA") +
+  scale_fill_gradient2(low = "gray90", mid = "yellow", high = "gray40", midpoint = 25)+
+ # scale_fill_gradient(low = "royalblue",  high = "yellow2") +
+  scale_color_manual(values = c("black","gray2"))
+
+
+ggvenn(vennlist_method, auto_scale = T, fill_alpha = 0.4,fill_color = c("dodgerblue","yellow") )+
+   ggtitle("COI") 
+```
+
+
+# BRUVS
+
+```{r}
+mesos_meta<-read.csv("CAN_2022_Arviliit_bruvs_metadata.csv") 
+
+# FISH
+mesos_fish<-read_excel("CAN_2022_Arviliit_bruvs.xlsx", sheet = 1) %>% 
+  right_join(mesos_meta, by = "ps_station_id") %>% 
+  group_by(region) %>% 
+  # Adding zeros to species not found on deployments to calculate mean MaxN
+  complete(nesting(ps_station_id, subregion),
+           nesting(taxa, Family),
+           fill = list(MaxN = 0)) %>% 
+filter(!is.na(taxa))
+
+#mean MaxN overall
+mesosMean_fish<-mesos_fish %>% 
+  group_by(taxa, Family) %>% 
+  dplyr::summarise(mean = mean(MaxN),sd=sd(MaxN), se = sd(MaxN)/sqrt(n()),stations =length(ps_station_id))
+
+#mean MaxN by subregion
+mesosMean_fish_subregion<-mesos_fish %>% 
+  group_by(taxa, Family,subregion) %>% 
+  dplyr::summarise(mean = mean(MaxN),sd=sd(MaxN), se = sd(MaxN)/sqrt(n()), stations =length(ps_station_id), min = min(MaxN), max = max(MaxN))
+
+mesosMean_fish_subregion_table<-mesosMean_fish_subregion %>%   pivot_wider(id_cols =c(taxa, Family), names_from = subregion, values_from = mean) %>% 
+    mutate(across(where(is.numeric), round, digits = 2))
+
+mesosMean_fish_subregion_table_sd<-mesosMean_fish_subregion %>% 
+  pivot_wider(id_cols =c(taxa, Family), names_from = subregion, values_from = sd) %>% 
+    mutate(across(where(is.numeric), round, digits = 2))
+
+# Inverts
+mesos_invert<-read_excel("CAN_2022_Arviliit_bruvs.xlsx", sheet = 2) %>% 
+  right_join(mesos_meta, by = "ps_station_id") %>% 
+    group_by(region) %>% 
+  # Adding zeros to species not found on deployments to calculate mean MaxN
+  complete(nesting(ps_station_id, subregion),
+           nesting(taxa, Family),
+           fill = list(MaxN = 0)) %>% 
+filter(!is.na(taxa))
+
+  
+# taking the mobile crustacesns
+# mean MaxN overall
+mesosMean_invert<-mesos_invert %>% 
+  filter(Family %in% c("Oregoniidae","Pandalidae")) %>% 
+  group_by(taxa) %>% 
+ dplyr::summarise(mean = mean(MaxN),sd=sd(MaxN), se = sd(MaxN)/sqrt(n()),stations =length(ps_station_id))
+
+
+mesosMean_invert_subregion<-mesos_invert %>% 
+  filter(Family %in% c("Oregoniidae","Pandalidae")) %>% 
+  group_by(taxa, Family,subregion) %>% 
+  dplyr::summarise(mean = mean(MaxN),sd=sd(MaxN), se = sd(MaxN)/sqrt(n()), stations =length(ps_station_id), min = min(MaxN), max = max(MaxN))
+  
+#Tables for paper
+mesosMean_invert_subregion_table<-mesosMean_invert_subregion %>% 
+  pivot_wider(id_cols =c(taxa, Family), names_from = subregion, values_from = mean) %>% 
+    mutate(across(where(is.numeric), round, digits = 2))
+
+mesosMean_invert_subregion_table_sd<-mesosMean_invert_subregion %>% 
+  pivot_wider(id_cols =c(taxa, Family), names_from = subregion, values_from = sd) %>% 
+    mutate(across(where(is.numeric), round, digits = 2))
+
+
+
+```
+
+# BIRDS
+
+```{r}
+# bird data
+birds<-read.csv("CAN_2022_Arvilliit_birds.csv") 
+# bird taxa
+bird_taxa<-read.csv("CAN_2022_Arvilliit_birds_taxa.csv") |>
+  # need to remove dashes to match data file
+  mutate(Common.name = str_replace_all(Common.name, fixed("-"), " ")) 
+
+
+# How many birds?
+# getting where the taxa names start to pivot
+names(birds)
+birds |> 
+  pivot_longer(col= black.guillemot:last_col(),
+               names_to = "species",
+               values_to = "count") |> 
+  select(species) |> 
+  distinct() # last two not birds....
+
+# How many families?
+birds |> 
+  pivot_longer(col= black.guillemot:last_col(),
+               names_to = "commonname",
+               values_to = "count") |> 
+  select(commonname) |> 
+  distinct() |> 
+  # need to remove the period to match taxa file
+  mutate(Common.name = str_replace_all(commonname, fixed("."), " ")) |> 
+  left_join(bird_taxa, by = "Common.name") |> 
+  select(Family) |> 
+  distinct()
+
+# how many transects were 30 mins
+birds %>%
+  filter(Duration..mins. == "30") %>%
+  count() 
+
+
+# how many transects were 30 mins from small boat
+birds |> 
+  filter(On.shore. == "") |> 
+  filter(Duration..mins. == "30") %>%
+  count() 
+# What distances were done on small boat
+birds_boat<-birds |> 
+  filter(On.shore. == "") 
+range(birds_boat$Distance..km.)
+mean(birds_boat$Distance..km.)
+
+
+# how many transects were 30 mins from land
+birds |> 
+  filter(On.shore. != "") |> 
+  filter(Duration..mins. == "30") %>%
+  count() 
+# What distances were done on land?
+birds_land<-birds |> 
+  filter(On.shore. != "") 
+range(birds_land$Distance..km.)
+mean(birds_land$Distance..km.)
+
+# how many times 30 mins
+birds_land %>%
+  filter(Duration..mins. == "30") %>%
+  count() 
+
+
+
+# Standardizing effort by hour
+effort_hr <- sum(birds$`Duration..mins.`) / 60        
+
+# per_hr all taxa
+birds %>%
+  select(14:32) %>%   
+  summarise(across(everything(), sum)) %>%
+  pivot_longer(everything(), names_to = "commonname", values_to = "total") %>%
+  mutate(per_hr = total / effort_hr) %>%
+  arrange(desc(total)) |> 
+  slice_max(per_hr, n = 5) 
+
+
+# what were the top 5 bird abundances per hour
+birds |> 
+  pivot_longer(col= black.guillemot:last_col(),
+               names_to = "commonname",
+               values_to = "count") |> 
+  # get the hour conversion as most stations were 30 minutes and then calculate out abundance per hour
+  mutate(hr = Duration..mins. / 60,
+  rate = count/hr) |> 
+  select(ps_station_id, Sublocation, commonname,Duration..mins., count,hr,rate) |> 
+  slice_max(rate, n = 5)
+
+
+# on how many transects were black guillemot seen
+birds |> 
+  pivot_longer(col= black.guillemot:last_col(),
+               names_to = "commonname",
+               values_to = "count") |>
+  filter(commonname == "black.guillemot") |> 
+  filter(count > 0) |> 
+  tally()
+
+27/39 # 69% of the transects had black guillemot
+
+```
+
